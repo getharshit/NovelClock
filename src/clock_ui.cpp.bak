@@ -1,0 +1,142 @@
+/**
+ * Novel Clock - LVGL User Interface Implementation
+ */
+
+#include "clock_ui.h"
+#include "quotes.h"
+#include <stdio.h>
+
+ClockUI clockUI;
+
+/* Static event handlers need access to instance */
+static ClockUI* _instance = nullptr;
+
+void ClockUI::hourBtnHandler(lv_event_t *e) {
+    if (_instance) {
+        _instance->_hour = (_instance->_hour + 1) % 24;
+        _instance->updateDisplay();
+    }
+}
+
+void ClockUI::minBtnHandler(lv_event_t *e) {
+    if (_instance) {
+        _instance->_minute = (_instance->_minute + 1) % 60;
+        _instance->updateDisplay();
+    }
+}
+
+void ClockUI::init() {
+    _instance = this;
+    _screen = lv_scr_act();
+
+    /* Set pure black background - works best with RGB565 */
+    lv_obj_set_style_bg_color(_screen, lv_color_hex(0x000000), 0);
+
+    /* ===== Header with time and tap zones ===== */
+
+    /* Hour button (left side) */
+    _hourBtn = lv_btn_create(_screen);
+    lv_obj_set_size(_hourBtn, 100, 40);
+    lv_obj_set_pos(_hourBtn, 10, 5);
+    lv_obj_set_style_bg_color(_hourBtn, lv_color_hex(0x333333), 0);
+    lv_obj_set_style_radius(_hourBtn, 4, 0);  /* Smaller radius - less artifacts */
+    lv_obj_add_event_cb(_hourBtn, hourBtnHandler, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *hourLabel = lv_label_create(_hourBtn);
+    lv_label_set_text(hourLabel, "HOUR +");
+    lv_obj_set_style_text_color(hourLabel, lv_color_hex(0xffffff), 0);
+    lv_obj_center(hourLabel);
+
+    /* Minute button (right side) */
+    _minBtn = lv_btn_create(_screen);
+    lv_obj_set_size(_minBtn, 100, 40);
+    lv_obj_set_pos(_minBtn, 130, 5);
+    lv_obj_set_style_bg_color(_minBtn, lv_color_hex(0x333333), 0);
+    lv_obj_set_style_radius(_minBtn, 4, 0);  /* Smaller radius - less artifacts */
+    lv_obj_add_event_cb(_minBtn, minBtnHandler, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *minLabel = lv_label_create(_minBtn);
+    lv_label_set_text(minLabel, "MIN +");
+    lv_obj_set_style_text_color(minLabel, lv_color_hex(0xffffff), 0);
+    lv_obj_center(minLabel);
+
+    /* Digital time display */
+    _timeLabel = lv_label_create(_screen);
+    lv_obj_set_style_text_font(_timeLabel, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(_timeLabel, lv_color_hex(0xff0000), 0);  /* Pure red */
+    lv_obj_set_style_text_opa(_timeLabel, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_opa(_timeLabel, LV_OPA_TRANSP, 0);
+    lv_obj_align(_timeLabel, LV_ALIGN_TOP_MID, 0, 50);
+
+    /* ===== Quote area ===== */
+
+    /* Main quote text */
+    _quoteLabel = lv_label_create(_screen);
+    lv_obj_set_width(_quoteLabel, 220);
+    lv_label_set_long_mode(_quoteLabel, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_font(_quoteLabel, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(_quoteLabel, lv_color_hex(0xffffff), 0);  /* Pure white */
+    lv_obj_set_style_text_opa(_quoteLabel, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_opa(_quoteLabel, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_text_align(_quoteLabel, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(_quoteLabel, LV_ALIGN_CENTER, 0, 20);
+
+    /* Author/title attribution */
+    _authorLabel = lv_label_create(_screen);
+    lv_obj_set_width(_authorLabel, 220);
+    lv_label_set_long_mode(_authorLabel, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_font(_authorLabel, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(_authorLabel, lv_color_hex(0xaaaaaa), 0);  /* Light gray */
+    lv_obj_set_style_text_opa(_authorLabel, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_opa(_authorLabel, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_text_align(_authorLabel, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(_authorLabel, LV_ALIGN_BOTTOM_MID, 0, -20);
+
+    /* Initial display */
+    updateDisplay();
+}
+
+void ClockUI::updateTime(uint8_t hour, uint8_t minute) {
+    if (_hour != hour || _minute != minute) {
+        _hour = hour;
+        _minute = minute;
+        updateDisplay();
+    }
+}
+
+void ClockUI::setHour(uint8_t hour) {
+    _hour = hour % 24;
+    updateDisplay();
+}
+
+void ClockUI::setMinute(uint8_t minute) {
+    _minute = minute % 60;
+    updateDisplay();
+}
+
+void ClockUI::updateDisplay() {
+    /* Update digital time */
+    static char timeBuf[16];
+    snprintf(timeBuf, sizeof(timeBuf), "%02d:%02d", _hour, _minute);
+    lv_label_set_text(_timeLabel, timeBuf);
+
+    /* Get quote for current time */
+    const TimeQuote* quote = getQuote(_hour, _minute);
+
+    /* Build quote text - simple format without recolor */
+    static char quoteBuf[256];
+    snprintf(quoteBuf, sizeof(quoteBuf),
+             "\"%s%s%s\"",
+             quote->quote_first,
+             quote->quote_time,
+             quote->quote_last);
+    lv_label_set_text(_quoteLabel, quoteBuf);
+
+    /* Update attribution */
+    static char authorBuf[128];
+    snprintf(authorBuf, sizeof(authorBuf),
+             "- %s, %s",
+             quote->title,
+             quote->author);
+    lv_label_set_text(_authorLabel, authorBuf);
+}

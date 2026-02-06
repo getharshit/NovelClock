@@ -1,0 +1,162 @@
+/**
+ * Minimal ST7789 driver implementation
+ * Uses SPI1 for pins 10,11,12 on RP2040
+ */
+
+#include "st7789.h"
+
+void ST7789::spiBegin() {
+    digitalWrite(TFT_CS, LOW);
+}
+
+void ST7789::spiEnd() {
+    digitalWrite(TFT_CS, HIGH);
+}
+
+void ST7789::writeCommand(uint8_t cmd) {
+    digitalWrite(TFT_DC, LOW);
+    SPI1.transfer(cmd);
+    digitalWrite(TFT_DC, HIGH);
+}
+
+void ST7789::writeData(uint8_t data) {
+    SPI1.transfer(data);
+}
+
+void ST7789::writeData16(uint16_t data) {
+    SPI1.transfer16(data);
+}
+
+void ST7789::backlightOn() {
+    digitalWrite(TFT_BL, HIGH);
+}
+
+void ST7789::backlightOff() {
+    digitalWrite(TFT_BL, LOW);
+}
+
+void ST7789::init() {
+    /* Setup pins */
+    pinMode(TFT_CS, OUTPUT);
+    pinMode(TFT_DC, OUTPUT);
+    pinMode(TFT_RST, OUTPUT);
+    pinMode(TFT_BL, OUTPUT);
+
+    digitalWrite(TFT_CS, HIGH);
+    digitalWrite(TFT_DC, HIGH);
+
+    /* Configure SPI1 pins for RP2040 (pins 10,11,12 are SPI1) */
+    SPI1.setRX(TFT_MISO);
+    SPI1.setTX(TFT_MOSI);
+    SPI1.setSCK(TFT_SCLK);
+
+    /* Setup SPI1 - try MODE3 (required by some ST7789 variants) */
+    SPI1.begin();
+    SPI1.beginTransaction(SPISettings(40000000, MSBFIRST, SPI_MODE3));
+
+    /* Hardware reset - longer delays */
+    digitalWrite(TFT_RST, HIGH);
+    delay(50);
+    digitalWrite(TFT_RST, LOW);
+    delay(50);
+    digitalWrite(TFT_RST, HIGH);
+    delay(150);
+
+    spiBegin();
+
+    /* Software reset */
+    writeCommand(ST7789_SWRESET);
+    delay(150);
+
+    /* Sleep out */
+    writeCommand(ST7789_SLPOUT);
+    delay(120);
+
+    /* Color mode: 16-bit RGB565 */
+    writeCommand(ST7789_COLMOD);
+    writeData(0x55);
+    delay(10);
+
+    /* Memory access control (rotation) */
+    writeCommand(ST7789_MADCTL);
+    writeData(0x00);
+
+    /* Inversion on (most ST7789 displays need this) */
+    writeCommand(ST7789_INVON);
+    delay(10);
+
+    /* Display on */
+    writeCommand(ST7789_DISPON);
+    delay(120);
+
+    spiEnd();
+
+    /* Backlight on */
+    backlightOn();
+}
+
+void ST7789::setRotation(uint8_t r) {
+    _rotation = r % 4;
+
+    spiBegin();
+    writeCommand(ST7789_MADCTL);
+
+    switch (_rotation) {
+        case 0:
+            writeData(0x00);  /* Portrait */
+            break;
+        case 1:
+            writeData(0x60);  /* Landscape */
+            break;
+        case 2:
+            writeData(0xC0);  /* Portrait inverted */
+            break;
+        case 3:
+            writeData(0xA0);  /* Landscape inverted */
+            break;
+    }
+    spiEnd();
+}
+
+void ST7789::invertDisplay(bool invert) {
+    spiBegin();
+    writeCommand(invert ? ST7789_INVON : ST7789_INVOFF);
+    spiEnd();
+}
+
+void ST7789::setWindow(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1) {
+    spiBegin();
+
+    /* Column address */
+    writeCommand(ST7789_CASET);
+    writeData16(x0);
+    writeData16(x1);
+
+    /* Row address */
+    writeCommand(ST7789_RASET);
+    writeData16(y0);
+    writeData16(y1);
+
+    /* Write to RAM - CS stays LOW for pixel data */
+    writeCommand(ST7789_RAMWR);
+    /* Note: CS intentionally NOT released here */
+}
+
+void ST7789::pushColors(uint16_t *data, uint32_t len) {
+    /* CS should already be LOW from setWindow */
+    /* Send pixel data */
+    for (uint32_t i = 0; i < len; i++) {
+        SPI1.transfer16(data[i]);
+    }
+
+    spiEnd();  /* Release CS after all data sent */
+}
+
+void ST7789::fillScreen(uint16_t color) {
+    setWindow(0, 0, TFT_WIDTH - 1, TFT_HEIGHT - 1);
+    /* CS already LOW from setWindow */
+    for (uint32_t i = 0; i < (uint32_t)TFT_WIDTH * TFT_HEIGHT; i++) {
+        SPI1.transfer16(color);
+    }
+    spiEnd();
+}

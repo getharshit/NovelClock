@@ -1,0 +1,38 @@
+/**
+ * Novel Clock - LVGL User Interface
+ */
+
+#ifndef CLOCK_UI_H
+#define CLOCK_UI_H
+
+#include <lvgl.h>
+
+class ClockUI {
+public:
+    void init();
+    void updateTime(uint8_t hour, uint8_t minute);
+    void setHour(uint8_t hour);
+    void setMinute(uint8_t minute);
+
+    uint8_t getHour() { return _hour; }
+    uint8_t getMinute() { return _minute; }
+
+private:
+    void updateDisplay();
+    static void hourBtnHandler(lv_event_t *e);
+    static void minBtnHandler(lv_event_t *e);
+
+    lv_obj_t *_screen;
+    lv_obj_t *_timeLabel;       /* Digital time display */
+    lv_obj_t *_quoteLabel;      /* Main quote text */
+    lv_obj_t *_authorLabel;     /* Author and title */
+    lv_obj_t *_hourBtn;         /* Tap zone for hour */
+    lv_obj_t *_minBtn;          /* Tap zone for minute */
+
+    uint8_t _hour = 12;
+    uint8_t _minute = 0;
+};
+
+extern ClockUI clockUI;
+
+#endif
