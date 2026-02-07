@@ -1,267 +1,289 @@
 /**
  * Novel Clock - Literary Time Display
- * Luxury theme with smooth fonts
+ * Pure LVGL with direct ST7789 + XPT2046 drivers
  */
 
 #include <Arduino.h>
-#include <TFT_eSPI.h>
+#include <lvgl.h>
+#include "st7789.h"
 #include "xpt2046.h"
 #include "quotes.h"
 
-#define SCREEN_WIDTH  240
-#define SCREEN_HEIGHT 320
+/* Luxury color palette (LVGL format) */
+#define COLOR_BG      lv_color_hex(0x000000)  /* Pure black */
+#define COLOR_TEXT    lv_color_hex(0xDEDBD7)  /* Warm cream */
+#define COLOR_TIME    lv_color_hex(0xC6B898)  /* Champagne gold */
+#define COLOR_TITLE   lv_color_hex(0x9CA69C)  /* Muted silver */
+#define COLOR_DIM     lv_color_hex(0x424242)  /* Charcoal */
 
-/* Luxury color palette */
-#define BG_COLOR      0x0000  /* Pure black */
-#define TEXT_COLOR    0xDEDB  /* Warm cream */
-#define TIME_COLOR    0xC618  /* Champagne gold */
-#define TITLE_COLOR   0x9CD3  /* Muted silver */
-#define DIM_COLOR     0x4208  /* Charcoal */
-
-/* Layout constants */
-#define PADDING       20
-#define MAX_WIDTH     (SCREEN_WIDTH - PADDING * 2)
-
-TFT_eSPI tft = TFT_eSPI();
+/* Touch controller */
 XPT2046 touch;
 
+/* LVGL display buffer */
+static lv_disp_draw_buf_t draw_buf;
+static lv_color_t buf[SCREEN_WIDTH * 20];
+
+/* LVGL display driver */
+static lv_disp_drv_t disp_drv;
+static lv_indev_drv_t indev_drv;
+
+/* Clock state */
 static uint8_t currentHour = 12;
 static uint8_t currentMinute = 0;
 static unsigned long lastMinuteUpdate = 0;
 static const unsigned long MINUTE_MS = 60000;
-static unsigned long lastTouchTime = 0;
-static const unsigned long TOUCH_DEBOUNCE_MS = 300;
-static bool inSettingsMode = false;
 
-/* Draw text with word wrap within max width */
-/* Uses Font 4 (26px smooth) */
-int drawWrappedText(const char* text, int x, int y, int maxW, uint16_t color) {
-    tft.setTextColor(color, BG_COLOR);
-    tft.setTextFont(4);  /* Smooth 26px font */
+/* UI elements */
+static lv_obj_t *mainScreen = NULL;
+static lv_obj_t *settingsScreen = NULL;
+static lv_obj_t *quoteLabel = NULL;
+static lv_obj_t *titleLabel = NULL;
+static lv_obj_t *authorLabel = NULL;
+static lv_obj_t *timeLabel = NULL;
+static lv_obj_t *settingsTimeLabel = NULL;
 
-    String str = String(text);
-    int curX = x;
-    int curY = y;
-    int spaceWidth = tft.textWidth(" ");
-    int lineHeight = tft.fontHeight() + 2;
-
-    int start = 0;
-    while (start < (int)str.length()) {
-        int end = str.indexOf(' ', start);
-        if (end == -1) end = str.length();
-
-        String word = str.substring(start, end);
-        int wordWidth = tft.textWidth(word);
-
-        if (curX + wordWidth > x + maxW && curX > x) {
-            curX = x;
-            curY += lineHeight;
-        }
-
-        tft.setCursor(curX, curY);
-        tft.print(word);
-        curX += wordWidth + spaceWidth;
-
-        start = end + 1;
-    }
-
-    return curY + lineHeight;
+/* Display flush callback */
+void disp_flush(lv_disp_drv_t *disp, const lv_area_t *area, lv_color_t *color_p) {
+    st7789_flush(area->x1, area->y1, area->x2, area->y2, (uint16_t*)color_p);
+    lv_disp_flush_ready(disp);
 }
 
-void drawMainScreen() {
-    tft.fillScreen(BG_COLOR);
-
-    const TimeQuote* quote = getQuote(currentHour, currentMinute);
-
-    int y = 40;
-
-    /* Draw quote with wrapping and padding */
-    y = drawWrappedText(quote->quote_first, PADDING, y, MAX_WIDTH, TEXT_COLOR);
-
-    /* Time part - gold */
-    tft.setTextColor(TIME_COLOR, BG_COLOR);
-    tft.setTextFont(4);
-    int timeWidth = tft.textWidth(quote->quote_time);
-    tft.setCursor(PADDING, y);
-    tft.print(quote->quote_time);
-
-    /* Last part */
-    if (strlen(quote->quote_last) > 0) {
-        int startX = PADDING + timeWidth + tft.textWidth(" ");
-        y = drawWrappedText(quote->quote_last, startX, y, MAX_WIDTH - timeWidth - tft.textWidth(" "), TEXT_COLOR);
+/* Touch read callback */
+void touch_read(lv_indev_drv_t *indev, lv_indev_data_t *data) {
+    if (touch.touched()) {
+        uint16_t x, y;
+        touch.getPoint(&x, &y);
+        data->point.x = x;
+        data->point.y = y;
+        data->state = LV_INDEV_STATE_PRESSED;
     } else {
-        y += tft.fontHeight() + 8;
+        data->state = LV_INDEV_STATE_RELEASED;
     }
-
-    /* Divider */
-    tft.drawFastHLine(PADDING, 215, MAX_WIDTH, DIM_COLOR);
-
-    /* Title - Font 2 (small smooth) */
-    tft.setTextFont(2);
-    tft.setTextColor(TITLE_COLOR, BG_COLOR);
-    tft.setCursor(PADDING, 230);
-    tft.print(quote->title);
-
-    /* Author */
-    tft.setTextColor(DIM_COLOR, BG_COLOR);
-    tft.setCursor(PADDING, 250);
-    tft.print(quote->author);
-
-    /* Time corner */
-    char timeBuf[8];
-    snprintf(timeBuf, sizeof(timeBuf), "%02d:%02d", currentHour, currentMinute);
-    tft.setCursor(185, 300);
-    tft.print(timeBuf);
 }
 
-void drawSettingsScreen() {
-    tft.fillScreen(BG_COLOR);
+/* Forward declarations */
+void createMainScreen();
+void createSettingsScreen();
+void updateMainScreen();
+void updateSettingsDisplay();
+
+/* Settings button callbacks */
+static void hourPlusCb(lv_event_t *e) {
+    currentHour = (currentHour + 1) % 24;
+    updateSettingsDisplay();
+}
+
+static void hourMinusCb(lv_event_t *e) {
+    currentHour = (currentHour + 23) % 24;
+    updateSettingsDisplay();
+}
+
+static void minPlusCb(lv_event_t *e) {
+    currentMinute = (currentMinute + 1) % 60;
+    updateSettingsDisplay();
+}
+
+static void minMinusCb(lv_event_t *e) {
+    currentMinute = (currentMinute + 59) % 60;
+    updateSettingsDisplay();
+}
+
+static void okCb(lv_event_t *e) {
+    lastMinuteUpdate = millis();
+    lv_scr_load(mainScreen);
+    updateMainScreen();
+}
+
+static void mainScreenCb(lv_event_t *e) {
+    lv_scr_load(settingsScreen);
+    updateSettingsDisplay();
+}
+
+void createMainScreen() {
+    mainScreen = lv_obj_create(NULL);
+    lv_obj_set_style_bg_color(mainScreen, COLOR_BG, 0);
+
+    /* Quote text */
+    quoteLabel = lv_label_create(mainScreen);
+    lv_obj_set_width(quoteLabel, 200);
+    lv_label_set_long_mode(quoteLabel, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_color(quoteLabel, COLOR_TEXT, 0);
+    lv_obj_set_style_text_font(quoteLabel, &lv_font_montserrat_16, 0);
+    lv_obj_align(quoteLabel, LV_ALIGN_TOP_LEFT, 20, 40);
+
+    /* Divider line */
+    static lv_point_t line_points[] = {{20, 0}, {220, 0}};
+    lv_obj_t *line = lv_line_create(mainScreen);
+    lv_line_set_points(line, line_points, 2);
+    lv_obj_set_style_line_color(line, COLOR_DIM, 0);
+    lv_obj_align(line, LV_ALIGN_TOP_LEFT, 0, 255);
 
     /* Title */
-    tft.setTextFont(2);
-    tft.setTextColor(TEXT_COLOR, BG_COLOR);
-    tft.setCursor(80, 20);
-    tft.print("SET TIME");
+    titleLabel = lv_label_create(mainScreen);
+    lv_obj_set_style_text_color(titleLabel, COLOR_TITLE, 0);
+    lv_obj_set_style_text_font(titleLabel, &lv_font_montserrat_12, 0);
+    lv_obj_align(titleLabel, LV_ALIGN_TOP_LEFT, 20, 265);
 
-    /* Hour label */
-    tft.setTextColor(DIM_COLOR, BG_COLOR);
-    tft.setCursor(42, 50);
-    tft.print("HOUR");
+    /* Author */
+    authorLabel = lv_label_create(mainScreen);
+    lv_obj_set_style_text_color(authorLabel, COLOR_DIM, 0);
+    lv_obj_set_style_text_font(authorLabel, &lv_font_montserrat_12, 0);
+    lv_obj_align(authorLabel, LV_ALIGN_TOP_LEFT, 20, 285);
 
-    /* Hour UP */
-    tft.fillTriangle(55, 65, 35, 95, 75, 95, TIME_COLOR);
+    /* Time corner */
+    timeLabel = lv_label_create(mainScreen);
+    lv_obj_set_style_text_color(timeLabel, COLOR_DIM, 0);
+    lv_obj_set_style_text_font(timeLabel, &lv_font_montserrat_12, 0);
+    lv_obj_align(timeLabel, LV_ALIGN_BOTTOM_RIGHT, -10, -10);
 
-    /* Hour value - Font 6 (large) */
-    tft.setTextFont(6);
-    char hourBuf[4];
-    snprintf(hourBuf, sizeof(hourBuf), "%02d", currentHour);
-    tft.setTextColor(TEXT_COLOR, BG_COLOR);
-    tft.setCursor(25, 110);
-    tft.print(hourBuf);
-
-    /* Hour DOWN */
-    tft.fillTriangle(55, 200, 35, 170, 75, 170, TIME_COLOR);
-
-    /* Colon */
-    tft.setCursor(95, 110);
-    tft.print(":");
-
-    /* Minute label */
-    tft.setTextFont(2);
-    tft.setTextColor(DIM_COLOR, BG_COLOR);
-    tft.setCursor(157, 50);
-    tft.print("MIN");
-
-    /* Minute UP */
-    tft.fillTriangle(170, 65, 150, 95, 190, 95, TIME_COLOR);
-
-    /* Minute value */
-    tft.setTextFont(6);
-    char minBuf[4];
-    snprintf(minBuf, sizeof(minBuf), "%02d", currentMinute);
-    tft.setTextColor(TEXT_COLOR, BG_COLOR);
-    tft.setCursor(140, 110);
-    tft.print(minBuf);
-
-    /* Minute DOWN */
-    tft.fillTriangle(170, 200, 150, 170, 190, 170, TIME_COLOR);
-
-    /* OK button */
-    tft.fillRoundRect(70, 230, 100, 40, 8, TIME_COLOR);
-    tft.setTextFont(4);
-    tft.setTextColor(BG_COLOR, TIME_COLOR);
-    tft.setCursor(100, 240);
-    tft.print("OK");
+    /* Tap to enter settings */
+    lv_obj_add_event_cb(mainScreen, mainScreenCb, LV_EVENT_CLICKED, NULL);
 }
 
-void updateSettingsTime() {
-    tft.fillRect(20, 105, 85, 60, BG_COLOR);
-    tft.setTextFont(6);
-    char hourBuf[4];
-    snprintf(hourBuf, sizeof(hourBuf), "%02d", currentHour);
-    tft.setTextColor(TEXT_COLOR, BG_COLOR);
-    tft.setCursor(25, 110);
-    tft.print(hourBuf);
+void createSettingsScreen() {
+    settingsScreen = lv_obj_create(NULL);
+    lv_obj_set_style_bg_color(settingsScreen, COLOR_BG, 0);
 
-    tft.fillRect(135, 105, 85, 60, BG_COLOR);
-    char minBuf[4];
-    snprintf(minBuf, sizeof(minBuf), "%02d", currentMinute);
-    tft.setCursor(140, 110);
-    tft.print(minBuf);
+    /* Title */
+    lv_obj_t *title = lv_label_create(settingsScreen);
+    lv_label_set_text(title, "SET TIME");
+    lv_obj_set_style_text_color(title, COLOR_TEXT, 0);
+    lv_obj_set_style_text_font(title, &lv_font_montserrat_16, 0);
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 20);
+
+    /* Time display */
+    settingsTimeLabel = lv_label_create(settingsScreen);
+    lv_obj_set_style_text_color(settingsTimeLabel, COLOR_TIME, 0);
+    lv_obj_set_style_text_font(settingsTimeLabel, &lv_font_montserrat_16, 0);
+    lv_obj_align(settingsTimeLabel, LV_ALIGN_TOP_MID, 0, 60);
+
+    /* Hour buttons */
+    lv_obj_t *hourUp = lv_btn_create(settingsScreen);
+    lv_obj_set_size(hourUp, 60, 40);
+    lv_obj_align(hourUp, LV_ALIGN_TOP_LEFT, 30, 110);
+    lv_obj_add_event_cb(hourUp, hourPlusCb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *hourUpLbl = lv_label_create(hourUp);
+    lv_label_set_text(hourUpLbl, "H +");
+    lv_obj_center(hourUpLbl);
+
+    lv_obj_t *hourDown = lv_btn_create(settingsScreen);
+    lv_obj_set_size(hourDown, 60, 40);
+    lv_obj_align(hourDown, LV_ALIGN_TOP_LEFT, 30, 160);
+    lv_obj_add_event_cb(hourDown, hourMinusCb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *hourDownLbl = lv_label_create(hourDown);
+    lv_label_set_text(hourDownLbl, "H -");
+    lv_obj_center(hourDownLbl);
+
+    /* Minute buttons */
+    lv_obj_t *minUp = lv_btn_create(settingsScreen);
+    lv_obj_set_size(minUp, 60, 40);
+    lv_obj_align(minUp, LV_ALIGN_TOP_RIGHT, -30, 110);
+    lv_obj_add_event_cb(minUp, minPlusCb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *minUpLbl = lv_label_create(minUp);
+    lv_label_set_text(minUpLbl, "M +");
+    lv_obj_center(minUpLbl);
+
+    lv_obj_t *minDown = lv_btn_create(settingsScreen);
+    lv_obj_set_size(minDown, 60, 40);
+    lv_obj_align(minDown, LV_ALIGN_TOP_RIGHT, -30, 160);
+    lv_obj_add_event_cb(minDown, minMinusCb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *minDownLbl = lv_label_create(minDown);
+    lv_label_set_text(minDownLbl, "M -");
+    lv_obj_center(minDownLbl);
+
+    /* OK button */
+    lv_obj_t *okBtn = lv_btn_create(settingsScreen);
+    lv_obj_set_size(okBtn, 100, 50);
+    lv_obj_align(okBtn, LV_ALIGN_BOTTOM_MID, 0, -30);
+    lv_obj_set_style_bg_color(okBtn, COLOR_TIME, 0);
+    lv_obj_add_event_cb(okBtn, okCb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *okLbl = lv_label_create(okBtn);
+    lv_label_set_text(okLbl, "OK");
+    lv_obj_center(okLbl);
+}
+
+void updateMainScreen() {
+    const TimeQuote *quote = getQuote(currentHour, currentMinute);
+
+    /* Build quote text with highlighted time */
+    static char quoteBuf[512];
+    snprintf(quoteBuf, sizeof(quoteBuf), "%s#C6B898 %s# %s",
+             quote->quote_first, quote->quote_time, quote->quote_last);
+    lv_label_set_recolor(quoteLabel, true);
+    lv_label_set_text(quoteLabel, quoteBuf);
+
+    lv_label_set_text(titleLabel, quote->title);
+    lv_label_set_text(authorLabel, quote->author);
+
+    static char timeBuf[8];
+    snprintf(timeBuf, sizeof(timeBuf), "%02d:%02d", currentHour, currentMinute);
+    lv_label_set_text(timeLabel, timeBuf);
+}
+
+void updateSettingsDisplay() {
+    static char timeBuf[8];
+    snprintf(timeBuf, sizeof(timeBuf), "%02d:%02d", currentHour, currentMinute);
+    lv_label_set_text(settingsTimeLabel, timeBuf);
 }
 
 void setup() {
     Serial.begin(115200);
     delay(500);
-    Serial.println("\n=== Novel Clock ===");
+    Serial.println("\n=== Novel Clock (Pure LVGL) ===");
 
-    tft.init();
-    tft.setRotation(0);
+    /* Initialize display */
+    st7789_init();
+
+    /* Initialize touch */
     touch.init();
 
-    drawMainScreen();
+    /* Initialize LVGL */
+    lv_init();
+
+    /* Initialize display buffer */
+    lv_disp_draw_buf_init(&draw_buf, buf, NULL, SCREEN_WIDTH * 20);
+
+    /* Initialize display driver */
+    lv_disp_drv_init(&disp_drv);
+    disp_drv.hor_res = SCREEN_WIDTH;
+    disp_drv.ver_res = SCREEN_HEIGHT;
+    disp_drv.flush_cb = disp_flush;
+    disp_drv.draw_buf = &draw_buf;
+    lv_disp_drv_register(&disp_drv);
+
+    /* Initialize touch driver */
+    lv_indev_drv_init(&indev_drv);
+    indev_drv.type = LV_INDEV_TYPE_POINTER;
+    indev_drv.read_cb = touch_read;
+    lv_indev_drv_register(&indev_drv);
+
+    /* Create screens */
+    createMainScreen();
+    createSettingsScreen();
+
+    /* Load main screen */
+    lv_scr_load(mainScreen);
+    updateMainScreen();
+
     lastMinuteUpdate = millis();
     Serial.println("Ready");
 }
 
 void loop() {
-    if (!inSettingsMode && millis() - lastMinuteUpdate >= MINUTE_MS) {
+    /* Update time every minute */
+    if (millis() - lastMinuteUpdate >= MINUTE_MS) {
         lastMinuteUpdate = millis();
         currentMinute++;
         if (currentMinute >= 60) {
             currentMinute = 0;
             currentHour = (currentHour + 1) % 24;
         }
-        drawMainScreen();
-    }
-
-    if (touch.touched()) {
-        if (millis() - lastTouchTime >= TOUCH_DEBOUNCE_MS) {
-            lastTouchTime = millis();
-
-            uint16_t x, y;
-            touch.getPoint(&x, &y);
-            Serial.printf("T:%d,%d m=%d\n", x, y, inSettingsMode);
-
-            if (inSettingsMode) {
-                bool left = (x < 120);
-                bool upZone = (y < 100);
-                bool downZone = (y >= 160 && y < 220);
-                bool okZone = (y >= 220);
-
-                if (upZone && left) {
-                    currentHour = (currentHour + 1) % 24;
-                    Serial.println("H+");
-                    updateSettingsTime();
-                }
-                else if (upZone && !left) {
-                    currentMinute = (currentMinute + 1) % 60;
-                    Serial.println("M+");
-                    updateSettingsTime();
-                }
-                else if (downZone && left) {
-                    currentHour = (currentHour + 23) % 24;
-                    Serial.println("H-");
-                    updateSettingsTime();
-                }
-                else if (downZone && !left) {
-                    currentMinute = (currentMinute + 59) % 60;
-                    Serial.println("M-");
-                    updateSettingsTime();
-                }
-                else if (okZone) {
-                    Serial.println("OK");
-                    inSettingsMode = false;
-                    lastMinuteUpdate = millis();
-                    drawMainScreen();
-                }
-            } else {
-                Serial.println("->Settings");
-                inSettingsMode = true;
-                drawSettingsScreen();
-            }
+        if (lv_scr_act() == mainScreen) {
+            updateMainScreen();
         }
     }
 
-    delay(10);
+    /* LVGL tick */
+    lv_timer_handler();
+    delay(5);
 }
