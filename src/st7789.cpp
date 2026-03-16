@@ -120,8 +120,8 @@ void st7789_init() {
     }
     CS_HIGH();
 
-    /* Backlight on */
-    digitalWrite(TFT_BL, HIGH);
+    /* Backlight at 70% brightness */
+    st7789_set_brightness(70);
 
     Serial.println("ST7789 initialized (direct SPI1)");
 }
@@ -140,4 +140,10 @@ void st7789_flush(int32_t x1, int32_t y1, int32_t x2, int32_t y2, uint16_t *colo
     }
 
     CS_HIGH();
+}
+
+void st7789_set_brightness(uint8_t percent) {
+    if (percent > 100) percent = 100;
+    uint8_t pwm = (uint8_t)((percent * 255) / 100);
+    analogWrite(TFT_BL, pwm);
 }

@@ -48,5 +48,6 @@
 
 void st7789_init();
 void st7789_flush(int32_t x1, int32_t y1, int32_t x2, int32_t y2, uint16_t *color_p);
+void st7789_set_brightness(uint8_t percent);  /* 0-100% */
 
 #endif

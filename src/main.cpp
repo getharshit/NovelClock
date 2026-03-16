@@ -9,12 +9,15 @@
 #include "xpt2046.h"
 #include "quotes.h"
 
+/* Custom font */
+LV_FONT_DECLARE(karina_16);
+
 /* Luxury color palette (LVGL format) */
-#define COLOR_BG      lv_color_hex(0x000000)  /* Pure black */
-#define COLOR_TEXT    lv_color_hex(0xDEDBD7)  /* Warm cream */
-#define COLOR_TIME    lv_color_hex(0xC6B898)  /* Champagne gold */
-#define COLOR_TITLE   lv_color_hex(0x9CA69C)  /* Muted silver */
-#define COLOR_DIM     lv_color_hex(0x424242)  /* Charcoal */
+#define COLOR_BG      lv_color_hex(0xFFFFFF)  /* White */
+#define COLOR_TEXT    lv_color_hex(0x0F2147)  /* Ink blue */
+#define COLOR_TIME    lv_color_hex(0x1A3A6E)  /* Deep blue */
+#define COLOR_TITLE   lv_color_hex(0x2C5282)  /* Medium blue */
+#define COLOR_DIM     lv_color_hex(0xB0BEC5)  /* Light gray */
 
 /* Touch controller */
 XPT2046 touch;
@@ -103,9 +106,9 @@ void createMainScreen() {
     mainScreen = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(mainScreen, COLOR_BG, 0);
 
-    /* Quote text */
+    /* Quote text - fixed size to prevent overflow into metadata area */
     quoteLabel = lv_label_create(mainScreen);
-    lv_obj_set_width(quoteLabel, 200);
+    lv_obj_set_size(quoteLabel, 200, 210);  /* Width=200, Height=210 (y40 to y250, before divider) */
     lv_label_set_long_mode(quoteLabel, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_color(quoteLabel, COLOR_TEXT, 0);
     lv_obj_set_style_text_font(quoteLabel, &lv_font_montserrat_16, 0);

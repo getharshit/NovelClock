@@ -1,19 +1,20 @@
 /**
  * XPT2046 Touch Controller Implementation
- * Uses SOFTWARE bit-bang SPI to avoid conflicts with display hardware SPI
+ * Uses Hardware SPI1 (MODE0 @ 1MHz) - validated with diagnostic
  */
 
 #include "xpt2046.h"
 #include "st7789.h"  /* For TFT_CS pin */
 #include <SPI.h>
 
-/* Touch pins - directly control these for bit-bang */
+/* Touch pins */
 #define TOUCH_IRQ   17
 #define TOUCH_MOSI  11
 #define TOUCH_MISO  12
 #define TOUCH_SCK   10
 
-/* Display SPI settings (for restoring after touch) */
+/* SPI settings */
+static SPISettings touchSpiSettings(1000000, MSBFIRST, SPI_MODE0);
 static SPISettings displaySpiSettings(40000000, MSBFIRST, SPI_MODE3);
 
 /* Pressure threshold for touch detection */
@@ -31,71 +32,50 @@ void XPT2046::init() {
     digitalWrite(TOUCH_CS, HIGH);
     pinMode(TOUCH_IRQ, INPUT_PULLUP);
 
-    Serial.println("XPT2046: Initialized");
+    /* Send initial command to enable PENIRQ */
+    SPI1.endTransaction();
+    SPI1.beginTransaction(touchSpiSettings);
+
+    digitalWrite(TFT_CS, HIGH);  /* Ensure display deselected */
+    digitalWrite(TOUCH_CS, LOW);
+    delayMicroseconds(10);
+    SPI1.transfer(XPT2046_X_CMD);  /* PD0=0 enables PENIRQ */
+    SPI1.transfer(0x00);
+    SPI1.transfer(0x00);
+    digitalWrite(TOUCH_CS, HIGH);
+
+    SPI1.endTransaction();
+    SPI1.beginTransaction(displaySpiSettings);
+
+    Serial.println("XPT2046: Initialized (Hardware SPI1)");
     Serial.printf("Touch CS=%d, IRQ=%d\n", TOUCH_CS, TOUCH_IRQ);
 }
 
-/* Software SPI bit-bang transfer - MODE0 */
-uint8_t XPT2046::spiTransfer(uint8_t data) {
-    uint8_t result = 0;
-
-    for (int i = 7; i >= 0; i--) {
-        /* Set MOSI before clock rising edge */
-        digitalWrite(TOUCH_MOSI, (data >> i) & 1);
-        delayMicroseconds(2);
-
-        /* Clock HIGH - XPT2046 samples our MOSI */
-        digitalWrite(TOUCH_SCK, HIGH);
-        delayMicroseconds(2);
-
-        /* Read MISO while clock is high (after XPT2046 has set it) */
-        if (digitalRead(TOUCH_MISO)) {
-            result |= (1 << i);
-        }
-
-        /* Clock LOW - XPT2046 shifts out next bit */
-        digitalWrite(TOUCH_SCK, LOW);
-        delayMicroseconds(2);
-    }
-
-    return result;
-}
-
 uint16_t XPT2046::readChannel(uint8_t cmd) {
-    /* Stop hardware SPI and ensure display is deselected */
+    /* Switch to touch SPI settings */
     SPI1.endTransaction();
-    SPI1.end();
+    SPI1.beginTransaction(touchSpiSettings);
 
+    /* Ensure display is deselected */
     digitalWrite(TFT_CS, HIGH);
-
-    /* Configure pins for bit-bang */
-    pinMode(TOUCH_MOSI, OUTPUT);
-    pinMode(TOUCH_MISO, INPUT);
-    pinMode(TOUCH_SCK, OUTPUT);
-    digitalWrite(TOUCH_SCK, LOW);
-
-    delayMicroseconds(10);
 
     /* Select touch controller */
     digitalWrite(TOUCH_CS, LOW);
     delayMicroseconds(10);
 
     /* Send command */
-    spiTransfer(cmd);
+    SPI1.transfer(cmd);
     delayMicroseconds(10);
 
     /* Read 16 bits */
-    uint8_t hi = spiTransfer(0x00);
-    uint8_t lo = spiTransfer(0x00);
+    uint8_t hi = SPI1.transfer(0x00);
+    uint8_t lo = SPI1.transfer(0x00);
 
     /* Deselect touch */
     digitalWrite(TOUCH_CS, HIGH);
 
-    /* Restore hardware SPI for display */
-    SPI1.setTX(TOUCH_MOSI);
-    SPI1.setRX(TOUCH_MISO);
-    SPI1.setSCK(TOUCH_SCK);
-    SPI1.begin();
+    /* Restore display SPI settings */
+    SPI1.endTransaction();
     SPI1.beginTransaction(displaySpiSettings);
 
     /* XPT2046 returns 12 bits */
@@ -118,13 +98,20 @@ bool XPT2046::touched() {
     }
     lastPollTime = millis();
 
-    /* Read pressure to detect touch */
-    uint16_t pressure = getPressure();
+    /* Check IRQ pin first (LOW = touched) */
+    bool irqLow = (digitalRead(TOUCH_IRQ) == LOW);
 
-    /* WORKAROUND: Since MISO seems disconnected, detect touch by raw value pattern
-     * No touch = 0x00 (pressure ~0), Touch = 0xFF (pressure ~4095 or ~8191)
-     * We'll consider any pressure > 1000 as "touched" for now */
-    bool currentTouch = (pressure > 1000);
+    if (!irqLow) {
+        if (lastTouchState) {
+            lastTouchState = false;
+            Serial.println("Touch UP");
+        }
+        return false;
+    }
+
+    /* IRQ is low, read pressure to confirm */
+    uint16_t pressure = getPressure();
+    bool currentTouch = (pressure > TOUCH_PRESSURE_MIN && pressure < TOUCH_PRESSURE_MAX);
 
     if (currentTouch != lastTouchState) {
         lastTouchState = currentTouch;
@@ -135,11 +122,30 @@ bool XPT2046::touched() {
 }
 
 void XPT2046::getPoint(uint16_t *x, uint16_t *y) {
-    /* WORKAROUND: Since XPT2046 MISO is not responding properly,
-     * return screen center for any touch. This allows touch detection
-     * to work (tap anywhere = tap center) until hardware is fixed. */
-    *x = SCREEN_WIDTH / 2;
-    *y = SCREEN_HEIGHT / 2;
+    /* Read raw X and Y */
+    uint16_t rawX = readChannel(XPT2046_X_CMD);
+    uint16_t rawY = readChannel(XPT2046_Y_CMD);
+
+    /* Debug: Print raw values for calibration */
+    static unsigned long lastDebug = 0;
+    if (millis() - lastDebug > 200) {
+        Serial.printf("RAW: X=%d Y=%d\n", rawX, rawY);
+        lastDebug = millis();
+    }
+
+    /* Map to screen coordinates (both axes inverted) */
+    int32_t mappedX = (int32_t)(TOUCH_MAX_X - rawX) * SCREEN_WIDTH / (TOUCH_MAX_X - TOUCH_MIN_X);
+    int32_t mappedY = (int32_t)(TOUCH_MAX_Y - rawY) * SCREEN_HEIGHT / (TOUCH_MAX_Y - TOUCH_MIN_Y);
+
+    /* Clamp to screen bounds */
+    if (mappedX < 0) mappedX = 0;
+    if (mappedX >= SCREEN_WIDTH) mappedX = SCREEN_WIDTH - 1;
+    if (mappedY < 0) mappedY = 0;
+    if (mappedY >= SCREEN_HEIGHT) mappedY = SCREEN_HEIGHT - 1;
+
+    *x = (uint16_t)mappedX;
+    *y = (uint16_t)mappedY;
+
     lastX = *x;
     lastY = *y;
 }
