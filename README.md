@@ -5,6 +5,9 @@ A clock that tells time through literature. Instead of plain digits, it displays
 > *"While they were drinking at the fountain, church clocks began to strike **midnight**. Missis said gladly, Oh, Pongo, its tomorrow!"*
 > — The 101 Dalmatians, Dodie Smith
 
+# Demo 
+## https://www.instagram.com/s/aGlnaGxpZ2h0OjE3OTM1NDc5OTk5MTY2ODgz?story_media_id=3854286538872630413&igsh=ODRpdmRyYzNhc29x
+
 ## Hardware
 
 | Component | Description |
